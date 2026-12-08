@@ -137,6 +137,129 @@ owner, similar incidents, alert) -> fixed Cypher templates (the LLM never writes
 The knowledge base contains only PDFs you add. The sample policies in `data/` are test
 fixtures and are never indexed by the app or CLI.
 
+### California real estate domain (`KB_DOMAIN=realestate`)
+
+This domain adds down payment policy Q&A, school and transit comparisons, and funding-source
+intake review. It uses a separate Milvus collection and namespaced Neo4j and Redis records.
+The policy and on-call domains keep their existing Chroma-backed workflows.
+
+| Workflow | Data flow |
+| --- | --- |
+| Down payment Q&A | California PDF → MinerU text, page layout and tables → Qwen-VL for visual blocks → page-bound passages in Milvus → native BM25 and dense search → RRF → local BGE reranker → Qwen claims with application-bound page references |
+| Property comparison | Reviewed evidence from catalogs, competitor reports and sales materials → Neo4j property and evidence nodes → alias resolution → parameterized Cypher → source-backed school and transit comparison |
+| Funding review | Structured Qwen intent and deterministic rules → approved refusal for the active policy version when available → Redis audit case and operator-recorded supervisor disposition |
+
+**Configure and start.** Use Python 3.11, install `requirements.txt`, and follow the MinerU
+installation steps below. Configure `DASHSCOPE_API_KEY` for the selected Qwen text and vision
+models. Set `NEO4J_PASSWORD` for the Neo4j instance you intend to use. Retain the Compose project
+name and credentials of an existing instance if you are reusing it.
+
+```bash
+export KB_DOMAIN=realestate
+export KB_NAME=ca_realestate_v1
+export MILVUS_COLLECTION=policydesk_ca_ddp_v1
+docker compose --profile realestate up -d --wait redis neo4j milvus
+```
+
+Milvus listens on localhost port 19530 and uses private etcd and MinIO services in Compose.
+Its data persists in the three new named volumes. Redis uses the existing append-only
+configuration. This profile is for a local demo and does not configure public service access.
+
+| Environment variable | Purpose |
+| --- | --- |
+| `KB_DOMAIN=realestate`, `KB_NAME` | Select California mode and namespace property and review data |
+| `MILVUS_URI`, `MILVUS_TOKEN` | Milvus connection, default `http://127.0.0.1:19530` with no token locally |
+| `MILVUS_COLLECTION` | California corpus, default `policydesk_ca_ddp_v1`; choose a new one when embedding models or extraction settings change |
+| `NEO4J_DATABASE` | Target database, default `neo4j`; the existing `NEO4J_URL`, `NEO4J_USER`, and `NEO4J_PASSWORD` apply |
+| `REALESTATE_QWEN_MODEL` | Text model supporting structured output, default `qwen-plus` |
+| `REALESTATE_POLICY_VERSION` | Active internal funding rule and refusal version, default `ca-intake-v1` |
+| `REALESTATE_REDIS_URL` | Redis for approval templates and review cases, default `redis://127.0.0.1:6389/0` |
+
+The additional Python dependencies are `pymilvus` for native hybrid search and `pypdf` for
+physical page validation. The mode reuses the existing Neo4j driver, Redis client,
+Pydantic, DashScope SDK, local HuggingFace embeddings, BGE reranker, and MinerU adapter.
+
+**Add policy evidence.** CalHFA maintains a [handbook directory](https://www.calhfa.ca.gov/homeownership/programs/).
+Download a PDF from that directory and use the revision date printed on the PDF cover.
+The MyHome example uses
+the [published handbook PDF](https://www.calhfa.ca.gov/homeownership/programs/myhome.pdf):
+
+```bash
+python -m realestate.cli add-policy ./myhome.pdf \
+  --title "CalHFA MyHome Assistance Program Handbook" --version 2026-10-19 \
+  --as-of 2026-10-19 --source-url https://www.calhfa.ca.gov/homeownership/programs/myhome.pdf
+python -m realestate.cli ask "What does the MyHome handbook say about owner occupancy?"
+```
+
+Use `--content-list` to reuse a corresponding MinerU content list with its local image
+assets. The content list must come from the exact PDF being indexed. The importer rejects
+missing or out-of-range page offsets. Citations use one-based physical PDF pages, including
+covers. A link uses `#page=N` when an HTTPS source is supplied. MinerU boxes are stored with
+their original blocks. Failed figure descriptions are reported during import. Page references
+identify the retrieved evidence, and policy reviewers should check the underlying text or chart
+before applying it. Index selection and document currency are managed by the operator. The
+workspace does not resolve superseded policies or decide individual mortgage eligibility.
+
+**Compare properties.** Prepare a reviewed JSON manifest using
+`examples/california/properties.demo.json` as a schema example. Each property has a stable ID,
+a city, aliases, and cited facts. Each fact includes a school-assignment or transit-access
+topic, value, excerpt, source type, version, date, and PDF page or section. Add a public URL
+when available. Import adds evidence and refreshes aliases for the supplied IDs. Equivalent
+facts are deduplicated and differing historical claims stay visible. The import expects
+reviewed facts from the source materials. It does not infer school assignments from addresses
+or scrape transit schedules.
+
+```bash
+python -m realestate.cli import-properties examples/california/properties.demo.json
+python -m realestate.cli compare "Cedar Davis" sacramento-cedar
+python -m streamlit run app.py
+```
+
+The example properties, schools, and transit claims are fictional. The shared alias
+`Cedar` requires disambiguation by city or canonical ID. For real records, check the exact
+address against the district's current locator and transit access against the operator's
+route data.
+
+**Publish a refusal and review a case.** Copy
+`examples/california/refusal-template.example.json` to an operator-controlled file outside
+the repository. It is deliberately unpublished. After the responsible supervisor signs off,
+supply their name, an offset-aware ISO 8601 approval timestamp, the versioned authority and
+its exact locator, and the final refusal wording. The authority and template versions must
+match `REALESTATE_POLICY_VERSION`. Publishing is idempotent for the same content. Changing an
+approval requires a new policy version.
+
+```bash
+python -m realestate.cli publish-template /path/to/approved-refusal.json
+python -m realestate.cli ask "Can I use a business loan for my down payment?"
+python -m realestate.cli cases
+python -m realestate.cli review CASE_ID --reviewer "Supervisor name" \
+  --outcome confirmed --note "Verified the funding-use rule and cited policy."
+```
+
+The gate blocks actionable use or concealment of business-purpose proceeds for a down
+payment. General policy questions may continue to retrieval. Ambiguous intent or failed
+classification is held for review. The system records the question, intent, matched text,
+rule, policy version and any approved template and evidence used. Without a current approved
+template, it returns a neutral hold with the case ID. A review is stored separately from the
+original case. The demo relies on local OS and database access for operator authorization.
+Apply your organization's access, retention and redaction controls before handling real
+borrower information. Structured classification sends questions to DashScope, and image
+description sends extracted PDF figures. Use public or authorized data and avoid entering
+borrower identifiers. The funding gate describes internal intake behavior. The applicable
+financing requirements depend on the program and loan terms.
+
+**Run integration checks.** With the three California services running and credentials
+configured:
+
+```bash
+POLICYDESK_CA_INTEGRATION=1 python -m pytest -q tests/test_realestate.py
+```
+
+The integration test uses a uniquely named Milvus collection and Neo4j/Redis namespace with
+model doubles. It leaves those records in place and preserves existing data. Run the normal
+test suite to check the legacy domains. Test hosted Qwen and Qwen-VL separately with a valid
+key and a public PDF.
+
 ## Installation
 
 Requirements: Python 3.11, Docker with Compose, a DashScope key authorized for
@@ -199,8 +322,8 @@ VL_MODEL=qwen3-vl-plus
 | `MINERU_TIER` | Optional MinerU parse tier: `flash`, `basic`, `standard` (default), `advanced` |
 | `VL_MODEL` | DashScope vision model that describes figures |
 | `COMPOSE_PROJECT_NAME` | Optional existing Docker project name; retain it when reusing volumes |
-| `KB_DOMAIN` | `policy` (default) or `oncall`; on-call enables Markdown, the catalog, and Neo4j |
-| `NEO4J_PASSWORD` | On-call only: Neo4j password; also used by Compose to create the database |
+| `KB_DOMAIN` | `policy` (default), `oncall`, or `realestate` |
+| `NEO4J_PASSWORD` | Used by the on-call and real estate graph workflows and by Compose |
 | `NEO4J_USER`, `NEO4J_URL` | Optional; defaults `neo4j` and `bolt://127.0.0.1:7687` |
 
 The code loads `.env` beside the Python modules. Shell variables take precedence.

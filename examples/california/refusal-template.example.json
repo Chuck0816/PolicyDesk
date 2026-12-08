@@ -1,0 +1,14 @@
+{
+  "version": "ca-intake-v1",
+  "rule": "business-loan-down-payment",
+  "message_en": "PolicyDesk cannot provide instructions for using or concealing business-purpose loan proceeds as a home down payment. Disclose the source of funds to your lender and request a review.",
+  "message_zh": "PolicyDesk 无法提供用经营性贷款支付购房首付或隐瞒资金来源的操作指导。请向贷款机构如实说明资金来源并申请核实。",
+  "approved_by": "",
+  "approved_at": null,
+  "authority": {
+    "title": "Internal California funding-source intake policy",
+    "version": "ca-intake-v1",
+    "section": "Business-purpose loan proceeds"
+  },
+  "rationale": "This is a sample internal triage rule. The funding-source decision depends on the product, lender guidelines, loan terms, and documentation."
+}

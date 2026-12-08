@@ -1,0 +1,75 @@
+{
+  "jurisdiction": "CA",
+  "properties": [
+    {
+      "id": "davis-cedar",
+      "name": "Cedar Court Davis (fictional)",
+      "city": "Davis",
+      "aliases": [
+        "Cedar",
+        "Cedar Court"
+      ],
+      "facts": [
+        {
+          "topic": "school_assignment",
+          "value": "Sample District elementary assignment unverified",
+          "excerpt": "The fictional catalog does not verify school assignment. Confirm with the district for the exact address.",
+          "source_type": "catalog",
+          "source": {
+            "title": "Fictional Cedar property catalog",
+            "page": 1,
+            "version": "demo-v1",
+            "as_of": "2026-12-01"
+          }
+        },
+        {
+          "topic": "transit_access",
+          "value": "Sample shuttle stop at north entrance",
+          "excerpt": "The fictional competitor report lists a sample shuttle stop at the north entrance. This is not an actual service.",
+          "source_type": "competitor_report",
+          "source": {
+            "title": "Fictional Cedar comparison report",
+            "page": 3,
+            "version": "demo-v1",
+            "as_of": "2026-12-01"
+          }
+        }
+      ]
+    },
+    {
+      "id": "sacramento-cedar",
+      "name": "Cedar Court Sacramento (fictional)",
+      "city": "Sacramento",
+      "aliases": [
+        "Cedar",
+        "Cedar Court"
+      ],
+      "facts": [
+        {
+          "topic": "school_assignment",
+          "value": "Sample District middle-school assignment unverified",
+          "excerpt": "The fictional sales brochure directs buyers to the district for the exact address. It does not verify enrollment.",
+          "source_type": "sales_material",
+          "source": {
+            "title": "Fictional Cedar sales brochure",
+            "page": 4,
+            "version": "demo-v1",
+            "as_of": "2026-12-02"
+          }
+        },
+        {
+          "topic": "transit_access",
+          "value": "Sample weekday bus connection",
+          "excerpt": "The fictional sales brochure lists a sample weekday bus connection. This is not an actual route or schedule.",
+          "source_type": "sales_material",
+          "source": {
+            "title": "Fictional Cedar sales brochure",
+            "page": 5,
+            "version": "demo-v1",
+            "as_of": "2026-12-02"
+          }
+        }
+      ]
+    }
+  ]
+}

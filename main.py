@@ -113,6 +113,8 @@ def add_file(args, context, collection, llm, graph_store, catalog):
 
 
 def run(args):
+    if storage.KB_DOMAIN == "realestate":
+        raise ValueError("Use python -m realestate.cli for the California real estate workspace.")
     target = (args.target or "").strip()
     if args.command in USAGE and not target:
         raise ValueError(USAGE[args.command])

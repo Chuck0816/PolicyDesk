@@ -12,11 +12,9 @@ from llama_index.vector_stores.chroma import ChromaVectorStore
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 KB_NAME = os.getenv("KB_NAME", "policydesk_uploads_v1")
-# "policy" keeps the PDF policy assistant; "oncall" adds Markdown, the service catalog,
-# and graph retrieval. One process serves one knowledge base and one domain.
 KB_DOMAIN = os.getenv("KB_DOMAIN", "policy")
-if KB_DOMAIN not in ("policy", "oncall"):
-    raise ValueError(f"KB_DOMAIN must be 'policy' or 'oncall', not {KB_DOMAIN!r}.")
+if KB_DOMAIN not in ("policy", "oncall", "realestate"):
+    raise ValueError(f"Unknown KB_DOMAIN {KB_DOMAIN!r}. Use policy, oncall, or realestate.")
 MONGO_DB = os.getenv("MONGO_DB", "policydesk")
 INDEX_ID = "policy_index"
 REDIS_URL = "redis://127.0.0.1:6389/0"

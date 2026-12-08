@@ -28,7 +28,6 @@ MISSING_MINERU = (
     "set MINERU_COMMAND in .env to the full path of its `mineru` executable, "
     "then restart PolicyDesk."
 )
-# 给 PDF 里的图片生成文字描述时用哪个视觉语言模型（VLM）。默认是 DashScope 的 qwen3-vl-plus
 VL_MODEL = os.getenv("VL_MODEL", "qwen3-vl-plus")
 UPLOAD_DOC_TYPE = "uploaded_document"
 # Redis keeps the whole index structure as one value, so writes must not overlap.
@@ -41,19 +40,9 @@ FIGURE_PROMPT = (
     "Copy every number exactly and do not add facts. Caption: {caption}"
 )
 
-"""run_mineru 会拼出一条 MinerU 命令，用子进程运行它来解析 PDF, 然后在输出目录里找到唯一的 content_list.json, 返回它的路径"""
-
 
 def run_mineru(pdf, output_dir):
-    """
-    subprocess.run(列表, check=True) -> run a subprocess using the command
-    *shlex.split(MINERU_COMMAND), "-p", str(pdf), "-o", str(output_dir)
-    shlex.split(str) -> 按照空格拆分str
-    pdf -> Path对象
-    输出["mineru", "-p", "/docs/差旅政策.pdf", "-o", "/tmp/abc"]命令行参数
-    """
-    # MinerU 4.x rejects `mineru -p ... -o ...`; the same arguments now go to MINERU_ADAPTER,
-    # run by MinerU's Python: [python, mineru_content_list.py, "-p", pdf, "-o", output_dir].
+    """Run the content-list adapter in MinerU's isolated Python environment."""
     command = [mineru_python(), str(MINERU_ADAPTER), "-p", str(pdf), "-o", str(output_dir)]
     try:
         subprocess.run(command, check=True)
@@ -64,9 +53,6 @@ def run_mineru(pdf, output_dir):
             f"MinerU stopped with exit code {error.returncode} while parsing {pdf.name}. "
             "See the terminal output for its error."
         ) from error
-    # 查找json文件 .rglob(模式)->递归模式
-    # pdf.stem
-    # 文件名去掉扩展名的部分：
     matches = list(Path(output_dir).rglob(f"{pdf.stem}_content_list.json"))
 
     if len(matches) != 1:
@@ -85,11 +71,22 @@ def mineru_python():
     return str(Path(executable).parent / "python")
 
 
-"""这个函数把一张图片和它的图注发给 Qwen-VL,
-让模型把图片内容写成一段可以被检索的文字，然后返回这段文字"""
-
-
 def describe_image(image_path, caption):
+    return _describe_with_prompt(image_path, caption, FIGURE_PROMPT)
+
+
+def describe_policy_image(image_path, caption):
+    return _describe_with_prompt(
+        image_path,
+        caption,
+        "Transcribe the California housing policy figure for evidence retrieval. "
+        "Preserve visible labels, values, units, conditions and footnotes. "
+        "Identify genuinely unreadable text, and never infer missing figures. Caption: {caption}",
+    )
+
+
+def _describe_with_prompt(image_path, caption, prompt):
+    """Describe one local figure using DashScope's vision model."""
     from dashscope import MultiModalConversation
 
     response = MultiModalConversation.call(
@@ -99,9 +96,8 @@ def describe_image(image_path, caption):
             {
                 "role": "user",
                 "content": [
-                    {"image": Path(image_path).resolve().as_uri()},  # 转化成绝对路径后写成url格式
-                    # caption是图注，比如 图1 差旅报销审批流程 <-（图注）
-                    {"text": FIGURE_PROMPT.format(caption=caption or "-")},
+                    {"image": Path(image_path).resolve().as_uri()},
+                    {"text": prompt.format(caption=caption or "-")},
                 ],
             }
         ],
@@ -112,58 +108,56 @@ def describe_image(image_path, caption):
     return "".join(part.get("text", "") for part in parts).strip()
 
 
-"""
-content_to_blocks: 把 MinerU 的 content_list.json 转成有序的 (类型, 文本, 页码) 块列表.
-
-核心机制: buffer (正文缓冲区)
-- buffer 暂存"当前页上连续的正文", buffer_page 记录这些正文属于哪一页.
-- flush(): 如果 buffer 不为空, 就把里面的内容用 "\n\n" 拼成一个 text 块输出, 然后清空 buffer;
-  如果 buffer 为空, 什么都不做.
-- text 块只能通过 flush 生成; table / figure 块不经过 buffer, 直接加入结果.
-
-逐块处理规则:
-1. header / footer / page_number → 直接丢弃
-2. 换页 (page != buffer_page) → flush, 再更新 buffer_page   ⇒ 正文不会跨页
-3. 有 table_body 的表格 → flush, 然后单独生成 table 块 (使用 HTML, 不调用 VLM)
-4. 图片, 或只有截图的表格 → flush, 然后调用 VLM 描述, 单独生成 figure 块
-5. 其他非空文本 (正文, 标题, 列表, 公式…) → 放入 buffer, 等待合并
-6. 遍历结束 → 最后再 flush 一次, 避免最后一页的正文丢失
-
-切分结果:
-- 触发 flush 的三个时机: 换页, 遇到表格, 遇到图片 (再加上遍历结束)
-- text 块 = 同一页上, 没有被表格或图片打断的连续正文
-- 每个表格, 每张图片各自单独成为一个块, 相邻的也不会合并; 块的顺序和原文一致
-- 块总数 = 非空 flush 的次数 + 表格数 + 图片数
-- 注意: 这里只是按"页面和类型"划分边界; 按长度切分 (SentenceSplitter 512/50) 是在下一步做的
-"""
-
-
-def content_to_blocks(content_list_path, describe=describe_image, skipped=None):
+def content_to_blocks(
+    content_list_path, describe=describe_image, skipped=None, *, page_count=None, layout=None
+):
+    """Group adjacent text without crossing page boundaries or merging figures and tables."""
     path = Path(content_list_path)
-    blocks, buffer, buffer_page = [], [], None
+    asset_root = path.resolve().parent
+    blocks, buffer, buffer_boxes, buffer_page = [], [], [], None
+    buffer_start = 0
+
+    def append(kind, text, page, boxes, block_offset):
+        blocks.append((kind, text, page))
+        if layout is not None:
+            layout.append({"boxes": boxes, "block_offset": block_offset})
 
     def flush():
         if buffer:
-            blocks.append(("text", "\n\n".join(buffer), buffer_page))
+            append("text", "\n\n".join(buffer), buffer_page, buffer_boxes.copy(), buffer_start)
             buffer.clear()
+            buffer_boxes.clear()
 
-    for item in json.loads(path.read_text(encoding="utf-8")):
-        kind, page = item.get("type"), item.get("page_idx", 0) + 1
+    for block_offset, item in enumerate(json.loads(path.read_text(encoding="utf-8"))):
+        kind = item.get("type")
         if kind in SKIPPED:
             continue
-        if page != buffer_page:  # 换页输出正文
+        offset = item.get("page_idx", 0 if page_count is None else None)
+        if (
+            type(offset) is not int
+            or offset < 0
+            or (page_count is not None and offset >= page_count)
+        ):
+            raise ValueError(f"Missing or invalid MinerU page_idx: {offset!r}.")
+        page = offset + 1
+        bbox = item.get("bbox")
+        boxes = [bbox] if isinstance(bbox, list) and len(bbox) == 4 else []
+        if page != buffer_page:
             flush()
             buffer_page = page
-        if kind == "table" and item.get("table_body"):  # HTML表格 ->直接使用
+        if kind == "table" and item.get("table_body"):
             flush()
             caption = " ".join(item.get("table_caption") or [])
-            blocks.append(("table", f"Table: {caption}\n{item['table_body']}", page))
-        elif kind in ("image", "table", "chart") and item.get("img_path"):  # 调用VLM
+            append("table", f"Table: {caption}\n{item['table_body']}", page, boxes, block_offset)
+        elif kind in ("image", "table", "chart") and item.get("img_path"):
             flush()
             caption = " ".join(item.get(f"{kind}_caption") or item.get("img_caption") or [])
-            # A failed figure is skipped and reported; the rest of the PDF is still indexed.
+            image = (asset_root / item["img_path"]).resolve()
+            if not image.is_relative_to(asset_root):
+                raise ValueError("A MinerU image path leaves the content-list folder.")
+            # Keep other evidence searchable when a single figure cannot be described.
             try:
-                text = describe(path.parent / item["img_path"], caption)  # vlm
+                text = describe(image, caption)
                 reason = "" if text else "the model returned no description"
             except Exception as error:
                 text, reason = "", f"{type(error).__name__}: {error}"
@@ -172,9 +166,12 @@ def content_to_blocks(content_list_path, describe=describe_image, skipped=None):
                 if skipped is not None:
                     skipped.append({"page": page, "caption": caption, "reason": reason})
                 continue
-            blocks.append(("figure", f"Figure: {caption}\n{text}", page))
+            append("figure", f"Figure: {caption}\n{text}", page, boxes, block_offset)
         elif text := item_text(item):
+            if not buffer:
+                buffer_start = block_offset
             buffer.append(text)
+            buffer_boxes.extend(boxes)
     flush()
     return blocks
 
@@ -195,7 +192,7 @@ def ingest_pdf(
     describe=describe_image,
     progress=None,
 ):
-    """Step 4: dedupe, build documents, reuse the existing splitter, append to the index.
+    """Append one PDF to the existing Chroma index.
 
     Returns (doc_id, node count, skipped figures). Each skipped figure is a dict with
     page, caption, and reason. Nothing is written when an exception is raised before
@@ -210,7 +207,6 @@ def ingest_pdf(
     pdf = Path(pdf_path).resolve()
     if pdf.suffix.lower() != ".pdf":
         raise ValueError(f"Only PDF files are supported: {pdf.name}")
-    # SHA-256是哈希算法, 读出 PDF 的全部字节，算出 SHA-256，取前 16 个字符，拼成 pdf-3f9a1c... 这样的 doc_id。
     doc_id = "pdf-" + hashlib.sha256(pdf.read_bytes()).hexdigest()[:16]
     if context.docstore.ref_doc_exists(doc_id):
         raise ValueError(f"{pdf.name} is already in the knowledge base ({doc_id}).")
@@ -247,15 +243,10 @@ def ingest_pdf(
         for kind, text, page in blocks
     ]
     nodes = services.split_documents(documents)
-    # 把所有节点归到同一个 doc_id 下
     source = RelatedNodeInfo(node_id=doc_id, node_type=ObjectType.DOCUMENT)
     for node in nodes:
         node.relationships[NodeRelationship.SOURCE] = source  # one doc_id per PDF
 
-    """
-    写入检索
-    Case A: 已有索引结构（正常情况）
-    """
     with WRITE_LOCK:
         # Another upload of the same file may have finished while this one was parsing.
         if context.docstore.ref_doc_exists(doc_id):
@@ -265,7 +256,6 @@ def ingest_pdf(
             index = load_index_from_storage(
                 context, index_id=storage.INDEX_ID, store_nodes_override=True
             )
-            # 对于新的节点，向量写入chroma, 元数据写入mango，index写入redis
             index.insert_nodes(nodes)
         else:
             if collection.count():

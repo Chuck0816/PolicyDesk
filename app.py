@@ -933,6 +933,13 @@ def render_header(documents):
 
 
 def main():
+    if storage.KB_DOMAIN == "realestate":
+        from realestate.web import render
+
+        st.set_page_config(page_title="PolicyDesk | California Real Estate", layout="wide")
+        st.markdown(STYLE.replace("MAX_WIDTH", "1040px"), unsafe_allow_html=True)
+        render()
+        return
     st.set_page_config(
         page_title="PolicyDesk | Policy assistant",
         page_icon="📘",
