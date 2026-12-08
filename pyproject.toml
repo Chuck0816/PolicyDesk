@@ -10,7 +10,3 @@ extend-exclude = ["Claude Log"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I"]
-
-[tool.ruff.lint.per-file-ignores]
-# Keep the author's long explanatory comments intact.
-"pdf_ingestion.py" = ["E501"]

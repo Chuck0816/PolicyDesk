@@ -15,14 +15,17 @@ def create_models():
     if not api_key:
         raise ValueError("Set DASHSCOPE_API_KEY in .env before building or asking questions.")
 
-    from llama_index.embeddings.huggingface import HuggingFaceEmbedding
     from llama_index.llms.dashscope import DashScope
 
     llm = DashScope(model_name="qwen-plus", api_key=api_key)
-    embed_model = HuggingFaceEmbedding(
-        model_name=os.getenv("EMBEDDING_MODEL", "BAAI/bge-large-zh-v1.5")
-    )
-    return llm, embed_model
+    return llm, create_embedding()
+
+
+def create_embedding():
+    """Load local embeddings independently of language model credentials."""
+    from llama_index.embeddings.huggingface import HuggingFaceEmbedding
+
+    return HuggingFaceEmbedding(model_name=os.getenv("EMBEDDING_MODEL", "BAAI/bge-large-zh-v1.5"))
 
 
 def create_reranker():
